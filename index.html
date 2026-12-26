@@ -28,7 +28,7 @@ main{max-width:760px;margin:0 auto;padding:14px}
 .tip.caution{background:#fff6ec;border-left-color:var(--warn);color:#6a3a12}
 .inputs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
 .inputs label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:4px}
-input[type=number],input[type=text],select,textarea{font:inherit;padding:9px 10px;border:1px solid var(--line);border-radius:9px;width:100%;background:#fff;color:var(--text)}
+input[type=text],select,textarea{font:inherit;padding:9px 10px;border:1px solid var(--line);border-radius:9px;width:100%;background:#fff;color:var(--text)}
 textarea{min-height:150px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.5}
 button.primary{background:var(--p);color:#fff;border:0;border-radius:10px;padding:11px 16px;font:inherit;font-weight:600;cursor:pointer}
 button.ghost,label.ghost{background:transparent;color:var(--p);border:1px solid var(--line);border-radius:10px;padding:11px 14px;font:inherit;cursor:pointer;display:inline-block}
@@ -44,7 +44,7 @@ th,td{text-align:left;padding:6px;border-bottom:1px solid var(--line);vertical-a
 th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.3px}
 .small{font-size:13px;color:var(--mut)}
 .wrap{overflow-x:auto}
-.hidden{display:none}
+.hidden{display:none!important}
 #folderStatus button{margin-left:6px;padding:4px 10px;font-size:13px}
 footer{max-width:760px;margin:0 auto;padding:6px 14px;color:var(--mut);font-size:12px}
 .modal-back{position:fixed;inset:0;background:rgba(28,27,43,.55);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
@@ -59,6 +59,12 @@ window.addEventListener('error', function(ev){
   if(!b) return;
   b.style.display='block';
   b.textContent='Skript-Fehler: '+ev.message;
+});
+window.addEventListener('unhandledrejection', function(ev){
+  var b=document.getElementById('errBanner');
+  if(!b) return;
+  b.style.display='block';
+  b.textContent='Skript-Fehler: '+((ev.reason&&ev.reason.message)||ev.reason);
 });
 </script>
 </head>
@@ -146,38 +152,67 @@ window.addEventListener('error', function(ev){
     </div>
   </section>
 </main>
-<footer>Trainingsbegleiter · Version 6.1 · läuft komplett lokal im Browser</footer>
+<footer>Trainingsbegleiter · Version 6.2 · läuft komplett lokal im Browser</footer>
 <div class="modal-back hidden" id="nameModal">
   <div class="modal">
     <h2>Wer trainiert hier?</h2>
-    <p>Diese Kopie der App wird von einer Person genutzt. Name eingeben – er erscheint in der App und im Dateinamen der Fortschritt-Datei (z.&nbsp;B. <em>fortschritt_achim*.csv</em>).</p>
+    <p>Diese Kopie der App wird von einer Person genutzt. Name eingeben – er erscheint in der App und im Dateinamen der Fortschritt-Datei (z.&nbsp;B. <em>fortschritt_vorname_gesamt.csv</em>).</p>
     <input type="text" id="nameInput" placeholder="Vorname" autocomplete="off">
     <div class="row" style="margin-top:12px">
-      <button class="primary" id="nameOk">Los</button>
+      <button class="primary" id="nameOk">Speichern</button>
+      <button class="ghost hidden" id="nameCancel">Abbrechen</button>
     </div>
   </div>
 </div>
 <script>
 const KEY = 'krafttraining_single_v1';
 let state = loadState();
-let timerId = null, timerLeft = 0;
+let timerId = null, timerEnd = 0, audioCtx = null;
+let planDirty = false; // ungespeicherte Eingaben im Plan-Textfeld
 let dirHandle = null;
 
 function today(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function nowTime(){ const d=new Date(); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
 function fmtNum(v){ if(v===''||v==null||isNaN(v)) return ''; return String(Math.round(v*100)/100).replace('.',','); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
-function mySlug(){ return (state.name||'person').toLowerCase().replace(/[^a-z0-9]+/g,'_'); }
+/* Name -> Dateiname-tauglich: Jörg -> joerg, René -> rene */
+function slugify(v){
+  return String(v||'').normalize('NFC').toLowerCase()
+    .replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+    .replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');
+}
+function mySlug(){ return slugify(state.name)||'person'; }
+/* Name muss als eigenes Wort im Dateinamen stehen, damit "Jan" nicht die Dateien von "Janina" lädt */
+function isMyFile(file){
+  const base=String(file||'').replace(/\.csv$/i,'');
+  if(new RegExp('_'+mySlug()+'\\d*_').test('_'+slugify(base)+'_')) return true;
+  // Dateinamen aus Version 6.1, in denen Umlaute zu "_" wurden
+  const old=state.name.toLowerCase().replace(/[^a-z0-9]+/g,'_');
+  return old!==mySlug() && old.replace(/_/g,'').length>1 && base.toLowerCase().indexOf('fortschritt_'+old+'_')===0;
+}
+function round2(v){ return (v===''||v==null||isNaN(v)) ? '' : Math.round(v*100)/100; }
+function recKey(r){ return [r.datum,r.uhrzeit,r.uebung,r.satz,r.reps,round2(r.weight)].join('|'); }
+/* stabil nach Datum/Uhrzeit: "zuletzt", Verlauf und Export stimmen auch nach einem Import */
+function sortLog(){ state.log.sort(function(a,b){ const x=a.datum+' '+a.uhrzeit, y=b.datum+' '+b.uhrzeit; return x<y?-1:(x>y?1:0); }); }
+function loadTxt(w){ return (w===''||w==null) ? 'ohne Last' : fmtNum(w)+' kg'; }
 
-function blankState(){ return {v:1, name:'', meta:{einheit:'Kraftraum', fokus:'Standard'}, plan:[], cur:{i:0,set:1}, log:[]}; }
+function blankState(){ return {v:1, name:'', meta:{einheit:'Kraftraum', fokus:'Standard'}, plan:[], cur:{i:0,set:1}, sess:1, log:[], deleted:[]}; }
 function loadState(){
   try{
     const s=JSON.parse(localStorage.getItem(KEY));
-    if(s && s.log && s.cur && s.plan!==undefined) return s;
+    if(s && Array.isArray(s.log) && Array.isArray(s.plan) && s.cur) return Object.assign(blankState(), s);
   }catch(e){}
   return blankState();
 }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch(e){} }
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(state)); }
+  catch(e){
+    const b=document.getElementById('errBanner');
+    b.style.display='block';
+    b.textContent='Achtung: Der Browser konnte nicht speichern. Bitte im Reiter „Daten“ die CSV exportieren.';
+  }
+}
 
 /* ---------- Name ---------- */
 function updateWho(){
@@ -187,6 +222,7 @@ function updateWho(){
 function showNameModal(){
   const m=document.getElementById('nameModal');
   document.getElementById('nameInput').value=state.name||'';
+  document.getElementById('nameCancel').classList.toggle('hidden', !state.name);
   m.classList.remove('hidden');
   setTimeout(function(){ try{ document.getElementById('nameInput').focus(); }catch(e){} },50);
 }
@@ -194,9 +230,12 @@ function hideNameModal(){ document.getElementById('nameModal').classList.add('hi
 function saveName(){
   const v=document.getElementById('nameInput').value.trim();
   if(!v){ alert('Bitte einen Namen eingeben.'); return; }
+  if(!slugify(v)){ alert('Der Name braucht mindestens einen Buchstaben (a–z) oder eine Ziffer.'); return; }
+  if(state.name && v!==state.name && state.log.length &&
+     !confirm('Die '+state.log.length+' gespeicherten Sätze werden dann unter „'+v+'“ geführt. Nur den Namen ändern?\n\nFür eine andere Person: Abbrechen, exportieren und im Reiter „Daten“ alles löschen.')) return;
   state.name=v; save();
   hideNameModal();
-  updateWho(); render();
+  render(); initFolder();
 }
 
 /* ---------- Ordner-Anbindung ---------- */
@@ -223,8 +262,8 @@ async function connectFolder(){
   }
   try{
     dirHandle=await window.showDirectoryPicker({mode:'readwrite'});
-    await idbSet('dir',dirHandle);
-    await syncFromFolder(false);
+    try{ await idbSet('dir',dirHandle); }catch(e){} // Merken ist nur Komfort
+    await syncFromFolder(true);
   }catch(e){
     if(e && e.name!=='AbortError') setFolderStatus('Ordnerverbindung fehlgeschlagen: '+esc(e.message));
   }
@@ -249,44 +288,45 @@ async function syncFromFolder(manual){
     return;
   }
   try{
-    const slug=mySlug();
-    const files=[];
-    for await (const entry of dirHandle.values()){
-      if(entry.kind!=='file' || !/\.csv$/i.test(entry.name)) continue;
-      const n=entry.name.toLowerCase();
-      if(n.includes(slug)) files.push({name:entry.name, handle:entry, ges:/gesamt/.test(n)?1:0});
-    }
-    files.sort(function(a,b){ return a.ges-b.ges || a.name.localeCompare(b.name); });
-    let added=0; const errs=[];
-    for(const f of files){
-      try{
-        const file=await f.handle.getFile();
-        added += importText(await file.text(), f.name);
-      }catch(e){ errs.push(f.name); }
-    }
-    save(); render();
-    setFolderStatus('Ordner: '+esc(dirHandle.name)+' · '+files.length+' eigene CSV(s) gelesen · '+added+' neue Einträge'+(errs.length?(' · Lesefehler: '+esc(errs.join(', '))):''));
+    const res=await readFolder();
+    setFolderStatus('Ordner: '+esc(dirHandle.name)+' · '+res.files+' eigene CSV(s) gelesen · '+res.added+' neue Einträge'+(res.errs.length?(' · Lesefehler: '+esc(res.errs.join(', '))):''));
   }catch(e){
     setFolderStatus('Ordner konnte nicht gelesen werden: '+esc(e.message||e));
   }
 }
 
+async function readFolder(){
+  const files=[];
+  for await (const entry of dirHandle.values()){
+    if(entry.kind!=='file' || !/\.csv$/i.test(entry.name) || !isMyFile(entry.name)) continue;
+    files.push({name:entry.name, handle:entry, ges:/gesamt/i.test(entry.name)?1:0});
+  }
+  files.sort(function(a,b){ return a.ges-b.ges || a.name.localeCompare(b.name); });
+  let added=0; const errs=[];
+  for(const f of files){
+    try{
+      const file=await f.handle.getFile();
+      added += importText(decodeCsv(await file.arrayBuffer()), f.name);
+    }catch(e){ errs.push(f.name); }
+  }
+  save(); render();
+  return {files:files.length, added:added, errs:errs};
+}
+
 async function writeFolder(){
   if(!state.name){ alert('Erst oben rechts den Namen festlegen.'); return; }
   if(!dirHandle){ setFolderStatus('Erst den Ordner verbinden.'); return; }
-  if(!state.log.length){ setFolderStatus('Keine Einträge zum Schreiben.'); return; }
   if(!await ensurePerm()){ setFolderStatus('Ordnerzugriff verweigert.'); return; }
   try{
-    const rows=state.log.slice().sort(function(a,b){ return (a.datum+a.uhrzeit).localeCompare(b.datum+b.uhrzeit); });
-    const lines=[HEAD.join(';')];
-    rows.forEach(function(r){
-      lines.push([r.datum,r.uhrzeit,state.name,r.einheit,r.fokus,r.uebung,r.kategorie,r.art,r.satz,r.reps,fmtNum(r.weight),r.rpe,r.notiz].map(csvCell).join(';'));
-    });
+    // Erst einlesen, dann schreiben: sonst gingen Einträge verloren, die nur in der Datei stehen
+    const res=await readFolder();
+    if(res.errs.length){ setFolderStatus('Nicht geschrieben, damit nichts verloren geht. Diese Dateien sind nicht lesbar: '+esc(res.errs.join(', '))); return; }
+    if(!state.log.length){ setFolderStatus('Keine Einträge zum Schreiben.'); return; }
     const fh=await dirHandle.getFileHandle('fortschritt_'+mySlug()+'_gesamt.csv',{create:true});
     const w=await fh.createWritable();
-    await w.write(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8;'}));
+    await w.write(new Blob([csvText()],{type:'text/csv;charset=utf-8;'}));
     await w.close();
-    setFolderStatus('fortschritt_'+mySlug()+'_gesamt.csv geschrieben ('+rows.length+' Sätze).');
+    setFolderStatus('fortschritt_'+esc(mySlug())+'_gesamt.csv geschrieben ('+state.log.length+' Sätze).');
   }catch(e){
     setFolderStatus('Schreiben fehlgeschlagen: '+esc(e.message||e));
   }
@@ -310,8 +350,8 @@ function bestFor(name){
   let b=null;
   state.log.forEach(function(r){
     if(r.uebung!==name) return;
-    if(r.weight===''||r.weight==null) return;
-    if(!b || r.weight>b.weight || (r.weight===b.weight && r.reps>b.reps)) b=r;
+    const w=r.weight===''||r.weight==null ? 0 : r.weight, bw=b ? (b.weight===''||b.weight==null ? 0 : b.weight) : -1;
+    if(!b || w>bw || (w===bw && r.reps>b.reps)) b=r;
   });
   return b;
 }
@@ -320,9 +360,10 @@ function advance(){
   c.set++; if(c.set>ex.sets){ c.i++; c.set=1; }
 }
 function estRemaining(){
-  if(!planLen()) return 0; let sets=0; const c=state.cur;
-  for(let k=c.i;k<planLen();k++){ sets += (k===c.i ? state.plan[k].sets-(c.set-1) : state.plan[k].sets); }
-  return Math.max(0, Math.round(sets*0.9));
+  // pro Satz ca. 40 s Ausführung plus die geplante Pause
+  let sec=0; const c=state.cur;
+  for(let k=c.i;k<planLen();k++){ const ex=state.plan[k]; sec += (k===c.i ? ex.sets-(c.set-1) : ex.sets)*(40+ex.rest); }
+  return Math.max(1, Math.round(sec/60));
 }
 
 function nowHtml(){
@@ -331,29 +372,29 @@ function nowHtml(){
   if(!ex){
     return '<span class="badge">Fertig</span><h2>Einheit abgeschlossen</h2>'+
       '<p class="sub">Alle Übungen erledigt. „Meine gesamt.csv schreiben“ im Reiter „Daten“ drücken.</p>'+
-      '<button class="primary" data-act="resetDay">Neue Einheit starten</button>';
+      '<button class="primary" data-act="resetDay">Neue Einheit starten</button> <button class="ghost" data-act="undo">Letzten Satz zurücknehmen</button>';
   }
   const c=state.cur;
   const last=lastFor(ex.name);
   const def=bestFor(ex.name);
   let lastTxt='';
-  if(last) lastTxt=' · zuletzt '+(last.weight===''?'ohne Last':fmtNum(last.weight)+' kg')+' × '+last.reps;
+  if(last) lastTxt=' · zuletzt '+loadTxt(last.weight)+' × '+last.reps;
   let tipHtml = ex.tip ? '<div class="tip">'+esc(ex.tip)+'</div>' : '';
   return '<span class="badge '+esc(ex.cat)+'">'+esc(ex.cat)+' · '+esc(ex.art)+'</span>'+
     '<h2>'+esc(ex.name)+'</h2>'+
     '<p class="sub">Satz '+c.set+' von '+ex.sets+' · Ziel '+esc(ex.reps)+' · Pause '+ex.rest+' s'+lastTxt+'</p>'+
     tipHtml+
     '<div class="inputs">'+
-      '<label>Last (kg)<input id="inW" type="number" step="0.5" min="0" inputmode="decimal" value="'+(last? last.weight : '')+'"></label>'+
-      '<label>Wdh<input id="inR" type="number" min="0" inputmode="numeric" value="'+(last? last.reps : '')+'"></label>'+
-      '<label>RPE<input id="inP" type="number" min="1" max="10" step="0.5" inputmode="decimal" value="7"></label>'+
+      '<label>Last (kg)<input id="inW" type="text" autocomplete="off" inputmode="decimal" value="'+(last? fmtNum(last.weight) : '')+'"></label>'+
+      '<label>Wdh<input id="inR" type="text" autocomplete="off" inputmode="numeric" value="'+(last? last.reps : '')+'"></label>'+
+      '<label>RPE<input id="inP" type="text" autocomplete="off" inputmode="decimal" value="7"></label>'+
     '</div>'+
     '<div class="row">'+
       '<button class="primary" data-act="logSet">Satz speichern</button>'+
       '<button class="ghost" data-act="skip">Überspringen</button>'+
       '<button class="ghost" data-act="undo">Letzten Satz zurücknehmen</button>'+
     '</div>'+
-    (def ? '<p class="small" style="margin:10px 0 0">Bestwert: '+fmtNum(def.weight)+' kg × '+def.reps+'</p>' : '');
+    (def ? '<p class="small" style="margin:10px 0 0">Bestwert: '+loadTxt(def.weight)+' × '+def.reps+'</p>' : '');
 }
 
 function nextHtml(){
@@ -379,23 +420,25 @@ function tracksHtml(){
 }
 
 function parsePlanText(text){
-  const out=[];
+  const out=[], bad=[]; let rest;
   text.split(/\r?\n/).forEach(function(line){
     const t=line.trim();
     if(!t || t.charAt(0)==='#') return;
     const f=t.split(';').map(function(x){return x.trim();});
-    if(f.length<4 || !f[0]) return;
+    if(f[0].toLowerCase()==='übung') return; // mitkopierte Kopfzeile
+    if(f.length<4 || !f[0] || !(parseInt(f[3],10)>0)){ bad.push(t); return; }
+    rest=parseInt(f[5],10);
     out.push({
       name:f[0],
       cat:(f[1]||'Kraft'),
       art:(f[2]||'Maschine'),
-      sets:parseInt(f[3],10)||2,
+      sets:parseInt(f[3],10),
       reps:(f[4]||'8'),
-      rest:parseInt(f[5],10)||60,
-      tip:(f[6]||'')
+      rest:rest>=0 ? rest : 60,
+      tip:f.slice(6).join('; ')
     });
   });
-  return out;
+  return {plan:out, bad:bad};
 }
 
 function planToText(){
@@ -403,12 +446,13 @@ function planToText(){
 }
 
 function applyPlan(){
-  const plan=parsePlanText(document.getElementById('taPlan').value);
+  const parsed=parsePlanText(document.getElementById('taPlan').value), plan=parsed.plan;
   if(!plan.length){ alert('Keine gültige Übung gefunden. Format: Übung; Kategorie; Art; Sätze; Wdh; Pause_s; Hinweis'); return; }
-  state.plan=plan;
+  if(parsed.bad.length && !confirm(parsed.bad.length+' Zeile(n) nicht lesbar:\n\n'+parsed.bad.slice(0,5).join('\n')+'\n\nOhne diese Zeilen übernehmen?')) return;
+  state.plan=plan; planDirty=false;
   state.meta.einheit=document.getElementById('selEinheit').value;
   state.meta.fokus=document.getElementById('selFokus').value;
-  state.cur={i:0,set:1};
+  state.cur={i:0,set:1}; state.sess++;
   save(); render(); goTab('train');
 }
 
@@ -417,53 +461,61 @@ function logSet(){
   const c=state.cur;
   const wEl=document.getElementById('inW'), rEl=document.getElementById('inR'), pEl=document.getElementById('inP');
   if(!wEl||!rEl||!pEl) return;
-  const wRaw=String(wEl.value).replace(',','.');
-  const w = wRaw==='' ? '' : parseFloat(wRaw);
-  const r=parseInt(rEl.value,10);
-  if(isNaN(r)){ alert('Bitte Wiederholungen eingeben.'); return; }
-  if(w!=='' && isNaN(w)){ alert('Last ist keine Zahl.'); return; }
-  const rpe=parseFloat(String(pEl.value).replace(',','.'));
+  const w=numStrict(wEl.value), r=numStrict(rEl.value), rpe=numStrict(pEl.value);
+  if(w===null || w<0){ alert('Last bitte als Zahl eingeben, z. B. 22,5 (leer = ohne Last).'); return; }
+  if(r===null || r==='' || r<0 || r%1!==0){ alert('Bitte Wiederholungen als ganze Zahl eingeben.'); return; }
+  if(rpe===null || (rpe!=='' && (rpe<1 || rpe>10))){ alert('RPE bitte zwischen 1 und 10 eingeben (oder leer lassen).'); return; }
   state.log.push({
     datum:today(), uhrzeit:nowTime(),
     einheit:state.meta.einheit, fokus:state.meta.fokus,
     uebung:ex.name, kategorie:ex.cat, art:ex.art,
-    satz:c.set, reps:r, weight:w, rpe:isNaN(rpe)?'':rpe, notiz:'', _set:c.set, _idx:c.i
+    satz:c.set, reps:r, weight:round2(w), rpe:rpe, notiz:'', _set:c.set, _idx:c.i, _sess:state.sess
   });
+  const key=recKey(state.log[state.log.length-1]);
+  state.deleted=state.deleted.filter(function(k){ return k!==key; });
   advance();
   save(); render();
-  startTimer(ex.rest);
+  if(curEx()) startTimer(ex.rest); else stopTimer();
 }
 
 function skip(){ if(!planLen()) return; advance(); save(); render(); }
 
 function undo(){
-  if(!state.log.length){ alert('Kein Eintrag zum Zurücknehmen vorhanden.'); return; }
-  const removed=state.log.pop();
-  if(planLen() && typeof removed._idx==='number'){
-    state.cur={i:Math.min(removed._idx, planLen()-1), set:removed._set||1};
-  }
-  save(); render();
+  // nur Sätze dieser Einheit, nie importierte oder ältere Einträge
+  let k=state.log.length-1;
+  while(k>=0 && state.log[k]._sess!==state.sess) k--;
+  if(k<0){ alert('In dieser Einheit gibt es keinen Satz zum Zurücknehmen.'); return; }
+  const removed=state.log.splice(k,1)[0];
+  state.deleted.push(recKey(removed)); // sonst käme er beim nächsten Laden aus dem Ordner zurück
+  state.cur={i:Math.min(removed._idx, planLen()-1), set:removed._set||1};
+  stopTimer(); save(); render();
 }
 
 function resetDay(){
   if(!confirm('Position auf den Start zurücksetzen? Die Einträge bleiben erhalten.')) return;
-  state.cur={i:0,set:1};
+  state.cur={i:0,set:1}; state.sess++;
   save(); render();
 }
 
 function render(){
-  document.getElementById('now').innerHTML = nowHtml();
+  // angefangene Eingaben behalten, wenn z. B. der Ordner im Hintergrund fertig geladen wird
+  const now=document.getElementById('now'), pos=[state.sess,state.cur.i,state.cur.set].join('|'), keep={};
+  if(now.dataset.pos===pos) ['inW','inR','inP'].forEach(function(id){ const el=document.getElementById(id); if(el && el.value!==el.defaultValue) keep[id]=el.value; });
+  now.innerHTML = nowHtml(); now.dataset.pos=pos;
+  Object.keys(keep).forEach(function(id){ const el=document.getElementById(id); if(el) el.value=keep[id]; });
   document.getElementById('next').innerHTML = nextHtml();
   document.getElementById('tracks').innerHTML = tracksHtml();
   const ta=document.getElementById('taPlan');
-  if(ta && document.activeElement!==ta) ta.value = planToText();
-  document.getElementById('selEinheit').value = state.meta.einheit;
-  document.getElementById('selFokus').value = state.meta.fokus;
+  if(!planDirty){
+    ta.value = planToText();
+    document.getElementById('selEinheit').value = state.meta.einheit;
+    document.getElementById('selFokus').value = state.meta.fokus;
+  }
   document.getElementById('planInfo').textContent = planLen()
     ? ('Aktiver Plan: '+planLen()+' Übungen · Einheit: '+state.meta.einheit+' · Fokus: '+state.meta.fokus)
     : 'Noch kein Plan übernommen.';
   document.getElementById('folderHint').textContent = state.name
-    ? ('Geladen werden automatisch nur CSVs, deren Dateiname „'+state.name+'“ enthält; geschrieben wird „fortschritt_'+mySlug()+'_gesamt.csv“.')
+    ? ('Geladen werden automatisch nur CSVs mit „'+mySlug()+'“ im Dateinamen; geschrieben wird „fortschritt_'+mySlug()+'_gesamt.csv“.')
     : 'Erst oben rechts den Namen festlegen, dann den Ordner verbinden.';
   renderLog(); renderCount(); updateWho();
 }
@@ -473,14 +525,14 @@ function renderLog(){
   let b='';
   names.forEach(function(nm){
     const best=bestFor(nm);
-    if(best) b += '<div class="next"><span>'+esc(nm)+'</span><small>'+(best.weight===''?'ohne Last':fmtNum(best.weight)+' kg')+' × '+best.reps+' ('+best.datum+')</small></div>';
+    if(best) b += '<div class="next"><span>'+esc(nm)+'</span><small>'+loadTxt(best.weight)+' × '+best.reps+' ('+esc(best.datum)+')</small></div>';
   });
   document.getElementById('bests').innerHTML = b || '<p class="small">Noch keine Einträge.</p>';
   const rows=state.log.slice(-30).reverse();
   if(!rows.length){ document.getElementById('hist').innerHTML='<p class="small">Noch keine Einträge.</p>'; return; }
   let h='<table><tr><th>Datum</th><th>Einheit</th><th>Übung</th><th>Satz</th><th>Wdh</th><th>kg</th><th>RPE</th></tr>';
   rows.forEach(function(r){
-    h += '<tr><td>'+r.datum+'</td><td>'+esc(r.einheit||'')+'</td><td>'+esc(r.uebung)+'</td><td>'+r.satz+'</td><td>'+r.reps+'</td><td>'+fmtNum(r.weight)+'</td><td>'+(r.rpe===''?'':r.rpe)+'</td></tr>';
+    h += '<tr><td>'+esc(r.datum)+'</td><td>'+esc(r.einheit||'')+'</td><td>'+esc(r.uebung)+'</td><td>'+r.satz+'</td><td>'+r.reps+'</td><td>'+fmtNum(r.weight)+'</td><td>'+(r.rpe===''?'':r.rpe)+'</td></tr>';
   });
   document.getElementById('hist').innerHTML = h+'</table>';
 }
@@ -490,39 +542,57 @@ function renderCount(){
   if(el) el.textContent='Gespeichert: '+state.log.length+' Sätze.';
 }
 
+/* rechnet mit der Uhrzeit statt mit Ticks: läuft auch bei gesperrtem Display richtig weiter */
 function startTimer(sec){
-  stopTimer(); timerLeft=sec; showTimer();
-  timerId=setInterval(function(){ timerLeft--; showTimer(); if(timerLeft<=0){ beep(); stopTimer(); } },1000);
+  stopTimer(); if(!(sec>0)) return;
+  unlockAudio();
+  timerEnd=Date.now()+sec*1000; showTimer();
+  timerId=setInterval(tick,250);
 }
-function stopTimer(){ if(timerId){ clearInterval(timerId); timerId=null; } timerLeft=0; showTimer(); }
-function showTimer(){ const t=Math.max(timerLeft,0); const el=document.getElementById('tDisp'); if(el) el.textContent=Math.floor(t/60)+':'+String(t%60).padStart(2,'0'); }
-function beep(){
+function tick(){ if(!timerId) return; showTimer(); if(Date.now()>=timerEnd){ stopTimer(); beep(); } }
+function stopTimer(){ if(timerId){ clearInterval(timerId); timerId=null; } timerEnd=0; showTimer(); }
+function showTimer(){ const t=Math.max(0,Math.ceil((timerEnd-Date.now())/1000)); const el=document.getElementById('tDisp'); if(el) el.textContent=Math.floor(t/60)+':'+String(t%60).padStart(2,'0'); }
+/* Handys erlauben Ton nur, wenn er bei einem Fingertipp freigeschaltet wurde */
+function unlockAudio(){
   try{
-    const C=window.AudioContext||window.webkitAudioContext; const c=new C();
-    const o=c.createOscillator(), g=c.createGain();
-    o.frequency.value=880; o.connect(g); g.connect(c.destination);
-    g.gain.setValueAtTime(.2,c.currentTime); o.start(); o.stop(c.currentTime+.25);
-    setTimeout(function(){c.close();},600);
+    if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    if(audioCtx.state!=='running') audioCtx.resume().catch(function(){});
   }catch(e){}
 }
+function beep(){
+  try{ if(navigator.vibrate) navigator.vibrate([200,100,200]); }catch(e){}
+  try{
+    const c=audioCtx, o=c.createOscillator(), g=c.createGain();
+    o.frequency.value=880; o.connect(g); g.connect(c.destination);
+    g.gain.setValueAtTime(.2,c.currentTime); o.start(); o.stop(c.currentTime+.4);
+  }catch(e){}
+}
+document.addEventListener('visibilitychange', tick);
 
 /* ---------- CSV ---------- */
-function csvCell(v){ v=(v==null?'':String(v)); return /[;"\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; }
+function csvCell(v){ v=(v==null?'':String(v)); return /[;"\r\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; }
 const HEAD=['Datum','Uhrzeit','Person','Einheit','Fokus','Übung','Kategorie','Art','Satz','Wdh','Last_kg','RPE','Notiz'];
+function csvText(){
+  sortLog();
+  return '\ufeff'+[HEAD.join(';')].concat(state.log.map(function(r){
+    return [r.datum,r.uhrzeit,state.name,r.einheit,r.fokus,r.uebung,r.kategorie,r.art,r.satz,r.reps,fmtNum(r.weight),fmtNum(r.rpe),r.notiz].map(csvCell).join(';');
+  })).join('\r\n');
+}
 function exportCsv(){
+  if(!state.name){ alert('Erst oben rechts den Namen festlegen.'); return; }
   if(!state.log.length){ alert('Noch keine Einträge.'); return; }
-  const lines=[HEAD.join(';')];
-  state.log.forEach(function(r){
-    lines.push([r.datum,r.uhrzeit,state.name||'Person',r.einheit,r.fokus,r.uebung,r.kategorie,r.art,r.satz,r.reps,fmtNum(r.weight),r.rpe,r.notiz].map(csvCell).join(';'));
-  });
-  const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8;'});
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob);
+  a.href=URL.createObjectURL(new Blob([csvText()],{type:'text/csv;charset=utf-8;'}));
   a.download='fortschritt_'+mySlug()+'_'+today()+'.csv';
   document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(function(){URL.revokeObjectURL(a.href);},1500);
+  setTimeout(function(){URL.revokeObjectURL(a.href);},60000);
 }
 
+/* UTF-8, sonst Windows-Kodierung (so speichert Excel gern) */
+function decodeCsv(buf){
+  try{ return new TextDecoder('utf-8',{fatal:true}).decode(buf); }
+  catch(e){ return new TextDecoder('windows-1252').decode(buf); }
+}
 function parseCsv(text){
   text=text.replace(/^\ufeff/,'').replace(/\r\n/g,'\n').replace(/\r/g,'\n');
   const rows=[]; let row=[], cur='', q=false;
@@ -539,22 +609,27 @@ function parseCsv(text){
   return rows;
 }
 function num(v){ const s=String(v==null?'':v).replace(',','.').trim(); if(s==='') return ''; const x=parseFloat(s); return isNaN(x)?'':x; }
+/* '' = leer, null = keine gültige Zahl */
+function numStrict(v){ const s=String(v).replace(',','.').trim(); if(s==='') return ''; return /^-?\d*\.?\d+$|^\d+\.$/.test(s) ? parseFloat(s) : null; }
+/* Excel macht aus 2026-01-31 gern 31.01.2026 und aus 08:05 ein 08:05:00 */
+function normDate(v){ const s=String(v||'').trim(), m=s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})$/); return m ? (m[3].length===2?'20':'')+m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0') : s; }
+function normTime(v){ const s=String(v||'').trim(), m=s.match(/^(\d{1,2}):(\d{2})/); return m ? m[1].padStart(2,'0')+':'+m[2] : s; }
 
 function importText(text, file){
-  if(state.name){
-    const fn=String(file||'').toLowerCase();
-    if(fn && !fn.includes(mySlug())) return 0;
-  }
+  if(!isMyFile(file)) throw new Error('„'+mySlug()+'“ steht nicht im Dateinamen');
   const rows=parseCsv(text);
-  if(rows.length<2) throw new Error('keine Datenzeilen');
+  if(!rows.length) return 0;
   const head=rows.shift().map(function(h){return h.trim();});
   const ix=function(n){ return head.indexOf(n); };
   if(ix('Datum')<0 || ix('Übung')<0 || ix('Wdh')<0) throw new Error('Spalten fehlen (Datum, Übung, Wdh)');
   let added=0;
+  const known=new Set(state.log.map(recKey).concat(state.deleted));
   rows.forEach(function(r){
+    const person=slugify(r[ix('Person')]);
+    if(person && person!=='person' && person!==mySlug()) return;
     const uebung=(r[ix('Übung')]||'').trim(); if(!uebung) return;
     const rec={
-      datum:(r[ix('Datum')]||'').trim(), uhrzeit:(r[ix('Uhrzeit')]||'').trim(),
+      datum:normDate(r[ix('Datum')]), uhrzeit:normTime(r[ix('Uhrzeit')]),
       einheit:(ix('Einheit')>=0 ? (r[ix('Einheit')]||'').trim() : 'Kraftraum'),
       fokus:(ix('Fokus')>=0 ? (r[ix('Fokus')]||'').trim() : 'Standard'),
       uebung:uebung,
@@ -566,11 +641,10 @@ function importText(text, file){
       rpe:(ix('RPE')>=0? num(r[ix('RPE')]) : ''),
       notiz:(ix('Notiz')>=0 ? (r[ix('Notiz')]||'') : '')
     };
-    const dup=state.log.some(function(x){
-      return x.datum===rec.datum && x.uhrzeit===rec.uhrzeit && x.uebung===rec.uebung && x.satz===rec.satz && x.reps===rec.reps && String(x.weight)===String(rec.weight);
-    });
-    if(!dup){ state.log.push(rec); added++; }
+    const key=recKey(rec);
+    if(!known.has(key)){ known.add(key); state.log.push(rec); added++; }
   });
+  sortLog();
   return added;
 }
 
@@ -582,18 +656,21 @@ document.getElementById('file').addEventListener('change', function(e){
   files.forEach(function(f){
     const rd=new FileReader();
     rd.onload=function(){
-      try{ total += importText(rd.result, f.name); }catch(err){ errors.push(f.name+': '+err.message); }
-      if(--pending===0){ save(); render(); alert(total+' Einträge importiert.'+(errors.length?('\nNicht lesbar/fremd: '+errors.join(', ')):'')); e.target.value=''; }
+      try{ total += importText(decodeCsv(rd.result), f.name); }catch(err){ errors.push(f.name+': '+err.message); }
+      if(--pending===0){ save(); render(); alert(total+' Einträge importiert.'+(errors.length?('\nNicht importiert:\n'+errors.join('\n')):'')); e.target.value=''; }
     };
-    rd.onerror=function(){ errors.push(f.name+': Lesefehler'); if(--pending===0){ alert('Importfehler.'); e.target.value=''; } };
-    rd.readAsText(f,'utf-8');
+    rd.onerror=function(){ errors.push(f.name+': Lesefehler'); if(--pending===0){ save(); render(); alert(total+' Einträge importiert.\nNicht importiert:\n'+errors.join('\n')); e.target.value=''; } };
+    rd.readAsArrayBuffer(f);
   });
 });
 
 function clearAll(){
-  if(!confirm('Wirklich alle Einträge, den Plan und die Position löschen?')) return;
+  if(!confirm('Wirklich Name, alle Einträge, Plan und Ordnerverbindung auf diesem Gerät löschen? CSV-Dateien im Ordner bleiben erhalten.')) return;
   try{ localStorage.removeItem(KEY); }catch(e){}
-  state=blankState(); hideNameModal(); render();
+  state=blankState(); planDirty=false; stopTimer();
+  dirHandle=null; idbSet('dir',null).catch(function(){}); // Ordner nicht für die nächste Person merken
+  setFolderStatus('');
+  render();
   showNameModal();
 }
 
@@ -601,7 +678,6 @@ function goTab(t){
   document.querySelectorAll('#tabs button').forEach(function(x){ x.classList.toggle('on', x.dataset.t===t); });
   ['train','plan','log','data'].forEach(function(k){ document.getElementById('v-'+k).classList.toggle('hidden', k!==t); });
   if(t==='log') renderLog();
-  if(t==='plan') document.getElementById('taPlan').value = planToText();
 }
 
 /* ---------- Event-Verdrahtung ---------- */
@@ -627,13 +703,14 @@ document.addEventListener('click', function(e){
   const actEl=e.target.closest('[data-act]');
   if(actEl){ const fn=ACTIONS[actEl.getAttribute('data-act')]; if(fn) fn(actEl); return; }
 });
+document.getElementById('nameCancel').addEventListener('click', hideNameModal);
+['taPlan','selEinheit','selFokus'].forEach(function(id){ document.getElementById(id).addEventListener('input', function(){ planDirty=true; }); });
 document.getElementById('nameOk').addEventListener('click', saveName);
 document.getElementById('nameInput').addEventListener('keydown', function(e){
   if(e.key==='Enter'){ e.preventDefault(); saveName(); }
 });
 
-render(); showTimer();
-updateWho();
+sortLog(); render(); showTimer();
 if(!state.name){ showNameModal(); }
 else{ initFolder(); }
 </script>
