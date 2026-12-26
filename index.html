@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Krafttraining – Trainingsbegleiter</title>
 <style>
 :root{--p:#6d4aff;--bg:#f5f4fa;--card:#fff;--text:#1c1b2b;--mut:#6a6780;--line:#e4e2ef;--warn:#b3541e}
@@ -53,7 +54,6 @@ footer{max-width:760px;margin:0 auto;padding:6px 14px;color:var(--mut);font-size
 #errBanner{position:fixed;bottom:0;left:0;right:0;background:#c0392b;color:#fff;padding:8px 12px;font-size:13px;z-index:99;display:none}
 </style>
 <script>
-/* Fehler-Früherkennung: zeigt jeden Skript-Fehler sichtbar unten an */
 window.addEventListener('error', function(ev){
   var b=document.getElementById('errBanner');
   if(!b) return;
@@ -146,7 +146,7 @@ window.addEventListener('error', function(ev){
     </div>
   </section>
 </main>
-<footer>Trainingsbegleiter · Version 6 · läuft komplett lokal im Browser</footer>
+<footer>Trainingsbegleiter · Version 6.1 · läuft komplett lokal im Browser</footer>
 <div class="modal-back hidden" id="nameModal">
   <div class="modal">
     <h2>Wer trainiert hier?</h2>
@@ -180,6 +180,10 @@ function loadState(){
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch(e){} }
 
 /* ---------- Name ---------- */
+function updateWho(){
+  var el=document.getElementById('whoBtn');
+  if(el) el.textContent = state.name || 'Person festlegen';
+}
 function showNameModal(){
   const m=document.getElementById('nameModal');
   document.getElementById('nameInput').value=state.name||'';
